@@ -7,6 +7,10 @@ import Testing
     for origin in ClipboardOrigin.allCases where origin.isOwnWrite {
         #expect(!origin.offersTranslation)
     }
+    #expect(ClipboardOrigin.externalText.recordsHistory)
+    #expect(ClipboardOrigin.externalImage.recordsHistory)
+    #expect(!ClipboardOrigin.externalFiles.recordsHistory)
+    #expect(!ClipboardOrigin.finderBridge.recordsHistory)
     #expect(!ClipboardOrigin.historyReplay.recordsHistory)
     #expect(!ClipboardOrigin.annotationCopy.recordsHistory)
     let digest = ContentDigest(data: Data("hello".utf8))

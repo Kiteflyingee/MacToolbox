@@ -75,17 +75,24 @@ import Testing
     try broker.enableFromUserAction()
     let file = directory.appendingPathComponent("sample.txt")
     try Data("sample".utf8).write(to: file)
-    let item = NSPasteboardItem(); item.setString(file.absoluteString, forType: .fileURL); item.setString("not translation", forType: .string)
+    let (png, _) = try redPixelPNG()
+    let item = NSPasteboardItem()
+    item.setString(file.absoluteString, forType: .fileURL)
+    item.setString("not translation", forType: .string)
+    item.setData(png, forType: .png)
     board.clearContents(); board.writeObjects([item])
     let observation = broker.fileObservation()
     #expect(observation.changeCount == board.changeCount)
     #expect(observation.urls == [file])
     #expect(try await store.summaries().isEmpty)
-    var offered = false
-    broker.onExternalChange = { _, text in if text != nil { offered = true } }
+    var observedVersions: [Int] = []
+    var offeredText = false
+    broker.onVersionObserved = { observedVersions.append($0) }
+    broker.onExternalChange = { _, text in if text != nil { offeredText = true } }
     await broker.poll(); await ingestor.waitUntilIdle()
-    #expect(!offered)
-    #expect(try await store.summaries().first?.kind == "files")
+    #expect(observedVersions == [board.changeCount])
+    #expect(!offeredText)
+    #expect(try await store.summaries().isEmpty)
     let good = try FileReference(url: file)
     let missing = try FileReference(url: directory.appendingPathComponent("missing"))
     let count = board.changeCount
@@ -94,6 +101,43 @@ import Testing
     }
     #expect(board.changeCount == count)
     #expect(FileManager.default.fileExists(atPath: file.path))
+    try await store.close()
+}
+
+@Test @MainActor func nativePasteboardDeduplicatesNonConsecutiveTextAndImagesKeepingNewest() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("MacToolbox-dedupe-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = try HistoryStore(url: directory.appendingPathComponent("history.sqlite"))
+    let ingestor = HistoryIngestor(store: store)
+    let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
+    let broker = ClipboardBroker(pasteboard: board, ingestor: ingestor, lastSequence: 0)
+    defer { broker.disable() }
+    try broker.enableFromUserAction()
+
+    board.clearContents(); board.setString("Alpha", forType: .string)
+    await broker.poll(); await ingestor.waitUntilIdle()
+
+    let (png, _) = try redPixelPNG()
+    board.clearContents(); board.setData(png, forType: .png)
+    await broker.poll(); await ingestor.waitUntilIdle()
+
+    board.clearContents(); board.setString("Beta", forType: .string)
+    await broker.poll(); await ingestor.waitUntilIdle()
+
+    let richAlpha = NSPasteboardItem()
+    richAlpha.setString("Alpha", forType: .string)
+    richAlpha.setData(Data("<b>Alpha</b>".utf8), forType: .html)
+    board.clearContents(); board.writeObjects([richAlpha])
+    await broker.poll(); await ingestor.waitUntilIdle()
+
+    board.clearContents(); board.setData(png, forType: .png)
+    await broker.poll(); await ingestor.waitUntilIdle()
+
+    let summaries = try await store.summaries()
+    #expect(summaries.count == 3)
+    #expect(summaries[0].kind == "image")
+    #expect(summaries[1].summary == "Alpha")
+    #expect(summaries[2].summary == "Beta")
     try await store.close()
 }
 

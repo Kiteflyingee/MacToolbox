@@ -113,6 +113,15 @@ public enum ClipboardContent: Codable, Equatable, Sendable {
         }
     }
 
+    public var historyFingerprint: ContentDigest {
+        switch self {
+        case .text(let value):
+            return .parts([Data(kind.utf8), Data(value.plain.utf8)])
+        case .image, .files, .unavailable:
+            return fingerprint
+        }
+    }
+
     public func validate() throws {
         switch self {
         case .text(let value):

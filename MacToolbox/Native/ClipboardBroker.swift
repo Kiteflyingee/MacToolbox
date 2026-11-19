@@ -166,7 +166,7 @@ public final class ClipboardBroker {
         let shouldOfferTranslation = allowsTranslationOffer && wakeCatchUpCount != count
         wakeCatchUpCount = nil
         onVersionObserved?(count)
-        let raw: RawContent
+        let raw: RawContent?
         do { raw = try readRaw() }
         catch {
             observedCount = count
@@ -177,27 +177,22 @@ public final class ClipboardBroker {
         guard pasteboard.changeCount == count else { return }
         observedCount = count
         let text: String?
-        if case .ready(.text(let payload)) = raw, !sensitive.contains(payload.plainDigest) { text = payload.plain }
+        if case .ready(.text(let payload))? = raw, !sensitive.contains(payload.plainDigest) { text = payload.plain }
         else { text = nil }
         if shouldOfferTranslation { onExternalChange?(count, text) }
+        guard let raw else { return }
         do {
             let sequence = try ledger.nextSequence()
             let hint = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
             let codec = self.codec
             try await ingestor.enqueue(sequence: sequence, byteCount: raw.byteCount) {
-                    let content: ClipboardContent
-                    switch raw {
-                    case .ready(let value): content = value
-                    case .files(let urls):
-                        let references = try urls.map { url -> FileReference in
-                            let isLink = (try? FileManager.default.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType) == .typeSymbolicLink
-                            return try FileReference(url: url, bookmark: isLink ? nil : try? url.bookmarkData(options: .minimalBookmark))
-                        }
-                        content = .files(references)
-                    case .image(let data):
-                        do { content = .image(try await codec.normalize(data)) }
-                        catch { content = .unavailable(.tooLarge, summary: "图片过大或格式无法读取") }
-                    }
+                let content: ClipboardContent
+                switch raw {
+                case .ready(let value): content = value
+                case .image(let data):
+                    do { content = .image(try await codec.normalize(data)) }
+                    catch { content = .unavailable(.tooLarge, summary: "图片过大或格式无法读取") }
+                }
                 return try ClipboardSnapshot(sequence: sequence, changeCount: count, frontmostAppHint: hint, content: content)
             }
             scheduleIngestorDrain()
@@ -265,7 +260,7 @@ public final class ClipboardBroker {
         observedCount = count // Explicit ingestion below; polling must not ingest it again.
         wakeCatchUpCount = nil
         onVersionObserved?(count)
-        if origin.recordsHistory {
+        if origin.recordsHistory, content.externalOrigin.recordsHistory {
             do {
                 let sequence = try ledger.nextSequence()
                 try await ingestor.enqueue(ClipboardSnapshot(sequence: sequence, changeCount: count, content: content))
@@ -276,17 +271,14 @@ public final class ClipboardBroker {
     }
 
     private enum RawContent: Sendable {
-        case ready(ClipboardContent), image(Data), files([URL])
-        var byteCount: Int { switch self { case .ready(let value): value.byteCount; case .image(let data): data.count; case .files(let urls): urls.reduce(0) { $0+$1.absoluteString.utf8.count } } }
+        case ready(ClipboardContent), image(Data)
+        var byteCount: Int { switch self { case .ready(let value): value.byteCount; case .image(let data): data.count } }
     }
 
-    private func readRaw() throws -> RawContent {
+    private func readRaw() throws -> RawContent? {
         guard let items = pasteboard.pasteboardItems, !items.isEmpty else { return .ready(.unavailable(.unsupported, summary: "空剪贴板")) }
-        let files = items.compactMap { $0.string(forType: .fileURL).flatMap(URL.init(string:)) }
-        if !files.isEmpty {
-            guard files.count == items.count, files.count <= AppLimits.fileCount else { return .ready(.unavailable(.unsupported, summary: "无法完整记录这一组文件")) }
-            guard FinderCutState.fileDigest(files) != nil else { return .ready(.unavailable(.tooLarge, summary: "文件记录过大")) }
-            return .files(files)
+        if items.contains(where: { $0.types.contains(.fileURL) || $0.string(forType: .fileURL).flatMap(URL.init(string:)) != nil }) {
+            return nil
         }
         guard items.count == 1, let item = items.first else { return .ready(.unavailable(.unsupported, summary: "暂不支持的混合内容")) }
         if item.types.contains(.png) || item.types.contains(.tiff) {

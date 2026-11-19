@@ -52,6 +52,7 @@ public actor HistoryStore {
                     )
                     """)
                 try Self.execute(handle, "PRAGMA user_version=1")
+                try Self.normalizeLegacyEntries(handle)
                 try Self.execute(handle, "COMMIT")
             } catch {
                 try? Self.execute(handle, "ROLLBACK")
@@ -82,34 +83,28 @@ public actor HistoryStore {
         try snapshot.content.validate()
         guard snapshot.observedAt.timeIntervalSince1970.isFinite else { throw CoreError.invalidContent }
         let handle = try connection()
+        if case .files = snapshot.content {
+            lastSequence = snapshot.observedSequence
+            return
+        }
         let payload = try JSONEncoder().encode(StoredPayload(schemaVersion: 1, snapshot: snapshot))
+        let fingerprint = Data(snapshot.content.historyFingerprint.hex.utf8)
         try Self.execute(handle, "BEGIN IMMEDIATE")
         do {
-            let latest = try Self.prepare(handle, "SELECT fingerprint FROM entries ORDER BY sequence DESC LIMIT 1")
-            let step = sqlite3_step(latest)
-            let same: Bool
-            do { same = try step == SQLITE_ROW && Self.data(latest, 0, limit: 64) == Data(snapshot.fingerprint.hex.utf8) }
-            catch { sqlite3_finalize(latest); throw error }
-            if step != SQLITE_ROW && step != SQLITE_DONE {
-                sqlite3_finalize(latest)
-                throw HistoryStorageError(code: step)
+            do {
+                let deleteDuplicates = try Self.prepare(handle, "DELETE FROM entries WHERE fingerprint=?")
+                defer { sqlite3_finalize(deleteDuplicates) }
+                try Self.bind(fingerprint, at: 1, to: deleteDuplicates)
+                try Self.stepDone(deleteDuplicates)
             }
-            sqlite3_finalize(latest)
-            if same {
-                // Keep the existing UUID/sequence/payload; only the last observation changes.
-                let update = try Self.prepare(handle, "UPDATE entries SET observed_at=?, frontmost_app_hint=? WHERE sequence=(SELECT MAX(sequence) FROM entries)")
-                defer { sqlite3_finalize(update) }
-                try Self.check(sqlite3_bind_double(update, 1, snapshot.observedAt.timeIntervalSince1970))
-                try Self.bind(snapshot.frontmostAppHint, at: 2, to: update)
-                try Self.stepDone(update)
-            } else {
+            do {
                 let insert = try Self.prepare(handle, "INSERT INTO entries(sequence,id,kind,observed_at,fingerprint,summary,payload,thumbnail,payload_bytes,frontmost_app_hint,status) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
                 defer { sqlite3_finalize(insert) }
                 try Self.check(sqlite3_bind_int64(insert, 1, snapshot.observedSequence))
                 try Self.bind(snapshot.id.uuidString, at: 2, to: insert)
                 try Self.bind(snapshot.content.kind, at: 3, to: insert)
                 try Self.check(sqlite3_bind_double(insert, 4, snapshot.observedAt.timeIntervalSince1970))
-                try Self.bind(Data(snapshot.fingerprint.hex.utf8), at: 5, to: insert)
+                try Self.bind(fingerprint, at: 5, to: insert)
                 try Self.bind(snapshot.content.summary, at: 6, to: insert)
                 try Self.bind(payload, at: 7, to: insert)
                 if case .image(let image) = snapshot.content {
@@ -212,6 +207,60 @@ public actor HistoryStore {
     private func connection() throws -> OpaquePointer {
         guard let handle = db?.pointer else { throw HistoryStorageError(code: SQLITE_MISUSE) }
         return handle
+    }
+
+    private static func normalizeLegacyEntries(_ handle: OpaquePointer) throws {
+        try execute(handle, "DELETE FROM entries WHERE kind='files'")
+        var seen: Set<Data> = []
+        var duplicates: [Int64] = []
+        var updates: [(sequence: Int64, fingerprint: Data)] = []
+        do {
+            let statement = try prepare(handle, """
+                SELECT sequence, kind, fingerprint, CASE WHEN kind='text' THEN payload ELSE NULL END
+                FROM entries ORDER BY sequence DESC
+                """)
+            defer { sqlite3_finalize(statement) }
+            while true {
+                let result = sqlite3_step(statement)
+                if result == SQLITE_DONE { break }
+                guard result == SQLITE_ROW else { throw HistoryStorageError(code: result) }
+                let sequence = sqlite3_column_int64(statement, 0)
+                let kind = string(statement, 1)
+                let storedFingerprint = try data(statement, 2, limit: 64)
+                let canonical: Data
+                if kind == "text", sqlite3_column_type(statement, 3) != SQLITE_NULL {
+                    let payloadData = try data(statement, 3, limit: 36 * 1_048_576)
+                    if let decoded = try? JSONDecoder().decode(StoredPayload.self, from: payloadData),
+                       decoded.schemaVersion == 1 {
+                        canonical = Data(decoded.snapshot.content.historyFingerprint.hex.utf8)
+                    } else {
+                        canonical = storedFingerprint
+                    }
+                } else {
+                    canonical = storedFingerprint
+                }
+                if seen.insert(canonical).inserted {
+                    if canonical != storedFingerprint {
+                        updates.append((sequence, canonical))
+                    }
+                } else {
+                    duplicates.append(sequence)
+                }
+            }
+        }
+        for sequence in duplicates {
+            let delete = try prepare(handle, "DELETE FROM entries WHERE sequence=?")
+            defer { sqlite3_finalize(delete) }
+            try check(sqlite3_bind_int64(delete, 1, sequence))
+            try stepDone(delete)
+        }
+        for update in updates {
+            let statement = try prepare(handle, "UPDATE entries SET fingerprint=? WHERE sequence=?")
+            defer { sqlite3_finalize(statement) }
+            try bind(update.fingerprint, at: 1, to: statement)
+            try check(sqlite3_bind_int64(statement, 2, update.sequence))
+            try stepDone(statement)
+        }
     }
 
     private static func decodeEntry(_ statement: OpaquePointer) throws -> HistoryEntry {

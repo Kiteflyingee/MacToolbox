@@ -13,7 +13,10 @@ public enum ClipboardOrigin: String, Codable, CaseIterable, Sendable {
     }
 
     public var recordsHistory: Bool {
-        self != .historyReplay && self != .annotationCopy
+        switch self {
+        case .externalFiles, .finderBridge, .historyReplay, .annotationCopy: false
+        default: true
+        }
     }
 
     public var offersTranslation: Bool { self == .externalText }

@@ -151,7 +151,7 @@ final class AppCoordinator: NSObject, NSMenuDelegate {
             row.toolTip = entry.summary + "\n" + entry.observedAt.formatted(date: .omitted, time: .shortened)
             row.isEnabled = entry.status != "unavailable"
             if let data = entry.thumbnail { row.image = NSImage(data: data) }
-            else { row.image = NSImage(systemSymbolName: entry.kind == "files" ? "folder" : "doc.text", accessibilityDescription: nil) }
+            else { row.image = NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil) }
             row.image?.size = NSSize(width: 22, height: 22)
             history.addItem(row)
         }
