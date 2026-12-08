@@ -26,10 +26,37 @@ final class CaptureCanvas: NSView {
     let pixels: PixelSize
     private let image: NSImage
     private let source: CGImage?
+    struct TranslationOverlay: Equatable {
+        var mode: ScreenshotTranslationMode
+        var ocrBlocks: [OCRTextBlock] = []
+        var translatedBlocks: [TranslatedBlock] = []
+        var isLoading = false
+        var externalHighlightedIndex: Int?
+        var pinnedIndex: Int?
+        var holdPeekOriginal = false
+    }
     var editedImage: NSImage?
     var selection = CGRect.zero
     var windowRegions: [CGRect] = []
     var isEditing = false, isBusy = false
+    var translationOverlay: TranslationOverlay? {
+        didSet {
+            if translationOverlay == nil {
+                canvasHoveredBlockIndex = nil
+                optionKeyHeld = false
+            }
+            installToolbar()
+            needsDisplay = true
+        }
+    }
+    var onTranslationHoverChanged: ((Int?) -> Void)?
+    var onTranslationBlockSelected: ((Int) -> Void)?
+    private var canvasHoveredBlockIndex: Int?
+    private var optionKeyHeld = false
+    private var isPeekingOriginal: Bool { optionKeyHeld || translationOverlay?.holdPeekOriginal == true }
+    private var activeTranslationBlockIndex: Int? {
+        canvasHoveredBlockIndex ?? translationOverlay?.externalHighlightedIndex ?? translationOverlay?.pinnedIndex
+    }
     var selectedID: UUID? { didSet { needsDisplay = true } }
     var tool = Tool.arrow { didSet { selectedID = nil; installToolbar(); needsDisplay = true } }
     var style = AnnotationStyle()
@@ -84,10 +111,12 @@ final class CaptureCanvas: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
         addTrackingArea(area); tracking = area
     }
-    override func resetCursorRects() { addCursorRect(bounds, cursor: isEditing && tool == .pointer ? .arrow : .crosshair) }
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: translationOverlay != nil || (isEditing && tool == .pointer) ? .arrow : .crosshair)
+    }
     func pixelRect(_ rect: CGRect) -> CGRect {
         CGRect(x: rect.minX/bounds.width*CGFloat(pixels.width), y: rect.minY/bounds.height*CGFloat(pixels.height),
                width: rect.width/bounds.width*CGFloat(pixels.width), height: rect.height/bounds.height*CGFloat(pixels.height))
@@ -129,13 +158,39 @@ final class CaptureCanvas: NSView {
     override func mouseMoved(with event: NSEvent) {
         hover = point(event)
         if !isEditing { hoveredWindow = windowRegions.first { $0.contains(hover) } }
+        if translationOverlay != nil {
+            let hit = hitTranslationBlock(at: hover)
+            if hit != canvasHoveredBlockIndex {
+                canvasHoveredBlockIndex = hit
+                onTranslationHoverChanged?(hit)
+            }
+        }
         needsDisplay = true
     }
-    override func mouseExited(with event: NSEvent) { hover = CGPoint(x: -1000,y: -1000); needsDisplay = true }
+    override func mouseExited(with event: NSEvent) {
+        hover = CGPoint(x: -1000,y: -1000)
+        if canvasHoveredBlockIndex != nil {
+            canvasHoveredBlockIndex = nil
+            onTranslationHoverChanged?(nil)
+        }
+        needsDisplay = true
+    }
     override func mouseDown(with event: NSEvent) {
         guard !isBusy else { return }
         hideStylePanel(); hideHint()
-        window?.makeKey(); window?.makeFirstResponder(self); start = point(event); current = start
+        let clickPoint = point(event)
+        if translationOverlay != nil {
+            if let hit = hitTranslationBlock(at: clickPoint) {
+                translationOverlay?.pinnedIndex = hit
+                canvasHoveredBlockIndex = hit
+                onTranslationBlockSelected?(hit)
+                needsDisplay = true
+                return
+            }
+            controller?.dismissTranslation()
+            return
+        }
+        window?.makeKey(); window?.makeFirstResponder(self); start = clickPoint; current = start
         selectionWasDragged = false
         if !isEditing { selectionMouseDownCount += 1 }
         originalSelection = selection; points = [start]
@@ -259,7 +314,19 @@ final class CaptureCanvas: NSView {
         return (try? value.validate()) != nil ? value : nil
     }
     private func pointInSelection(_ p: CGPoint) -> CGPoint { CGPoint(x: max(selection.minX,min(p.x,selection.maxX)), y: max(selection.minY,min(p.y,selection.maxY))) }
-    override func cancelOperation(_ sender: Any?) { if stylePanel != nil { hideStylePanel() } else { controller?.close() } }
+    override func cancelOperation(_ sender: Any?) {
+        if translationOverlay != nil { controller?.dismissTranslation() }
+        else if stylePanel != nil { hideStylePanel() }
+        else { controller?.close() }
+    }
+    override func flagsChanged(with event: NSEvent) {
+        let opt = event.modifierFlags.contains(.option)
+        if opt != optionKeyHeld {
+            optionKeyHeld = opt
+            if translationOverlay != nil { needsDisplay = true }
+        }
+        super.flagsChanged(with: event)
+    }
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 { cancelOperation(nil); return }
         guard !isBusy else { return }
@@ -303,6 +370,7 @@ final class CaptureCanvas: NSView {
         let selection = CaptureButton("选区与尺寸",symbol: "crop") { [weak self] in self?.showSelectionMenu() }
         let color = CaptureButton("取色 · C 复制指针颜色",symbol: "eyedropper") { [weak self] in self?.controller?.output(.color) }
         let translate = CaptureButton("翻译截图",symbol: "character.bubble") { [weak self] in self?.controller?.output(.translate) }
+        translate.selected = translationOverlay != nil
         let advanced = [selection,color,translate]
         let actions: [(String,String,() -> Void)] = [
             ("撤销 · ⌘Z","arrow.uturn.backward",{ [weak self] in self?.controller?.undo() }),
@@ -638,9 +706,15 @@ final class CaptureCanvas: NSView {
             image.draw(in: bounds,from: .zero,operation: .sourceOver,fraction: 1,respectFlipped: true,hints: nil)
             if let editedImage, isEditing { editedImage.draw(in: selection,from: .zero,operation: .sourceOver,fraction: 1,respectFlipped: true,hints: nil) }
             NSGraphicsContext.restoreGraphicsState()
+            if isEditing, let overlay = translationOverlay {
+                drawTranslationOverlay(overlay)
+            }
             NSColor.white.withAlphaComponent(0.9).setStroke(); let border = NSBezierPath(rect: region); border.lineWidth = 1; border.stroke()
-            if isEditing { drawHandles(region) }
+            if isEditing && translationOverlay == nil { drawHandles(region) }
             drawSize(region)
+            if isEditing, let overlay = translationOverlay {
+                drawTranslationCalloutIfNeeded(overlay)
+            }
         }
         if let selected {
             let rect = objectRect(selected.bounds)
@@ -725,5 +799,219 @@ final class CaptureCanvas: NSView {
         NSColor.controlAccentColor.setStroke(); let target = NSBezierPath(rect: CGRect(x: rect.minX+(floor(q.x)-crop.minX)*cell.width,y: rect.minY+(floor(q.y)-crop.minY)*cell.height,width: cell.width,height: cell.height)); target.lineWidth = 1; target.stroke()
         drawBadge("\(hex(at: hover) ?? "") · C",at: CGPoint(x: box.minX+1,y: box.minY+110),width: 110)
         drawBadge("X \(Int(q.x))  Y \(Int(q.y))",at: CGPoint(x: box.minX+1,y: box.minY+133),width: 110)
+    }
+
+    func selectionSubrect(_ normalized: CGRect) -> CGRect {
+        CGRect(
+            x: selection.minX + normalized.minX * selection.width,
+            y: selection.minY + normalized.minY * selection.height,
+            width: normalized.width * selection.width,
+            height: normalized.height * selection.height
+        )
+    }
+
+    private func hitTranslationBlock(at point: CGPoint) -> Int? {
+        guard let overlay = translationOverlay, selection.insetBy(dx: -6, dy: -6).contains(point) else { return nil }
+        if !overlay.translatedBlocks.isEmpty {
+            return overlay.translatedBlocks
+                .map { ($0.index, selectionSubrect($0.normalizedBox).insetBy(dx: -4, dy: -3)) }
+                .filter { $0.1.contains(point) }
+                .min(by: { $0.1.width * $0.1.height < $1.1.width * $1.1.height })?.0
+        }
+        return overlay.ocrBlocks
+            .map { ($0.index, selectionSubrect($0.normalizedBox).insetBy(dx: -4, dy: -3)) }
+            .filter { $0.1.contains(point) }
+            .min(by: { $0.1.width * $0.1.height < $1.1.width * $1.1.height })?.0
+    }
+
+    private struct FittedOverlayText {
+        let attributed: NSAttributedString
+        let fontSize: CGFloat
+        let measuredHeight: CGFloat
+        let needsCallout: Bool
+    }
+
+    private func fitOverlayText(_ text: String, in textRect: CGRect, lineCount: Int, color: NSColor) -> FittedOverlayText {
+        let naturalLineHeight = max(11, textRect.height / CGFloat(max(1, lineCount)))
+        let maxFont = min(32, max(10, floor(naturalLineHeight * 0.80)))
+        let minFont: CGFloat = 9.5
+        var chosenSize = minFont
+        var chosenAttr = NSAttributedString(string: text)
+        var chosenHeight: CGFloat = 0
+
+        var candidate = maxFont
+        while candidate >= minFont {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = .byWordWrapping
+            paragraph.lineSpacing = candidate >= 13 ? 2.0 : 1.0
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: candidate, weight: .medium),
+                .foregroundColor: color,
+                .paragraphStyle: paragraph
+            ]
+            let attr = NSAttributedString(string: text, attributes: attrs)
+            let bound = attr.boundingRect(
+                with: CGSize(width: max(8, textRect.width), height: CGFloat.greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading]
+            )
+            chosenSize = candidate
+            chosenAttr = attr
+            chosenHeight = ceil(bound.height)
+            if chosenHeight <= textRect.height + 2.5 {
+                break
+            }
+            candidate -= 1.0
+        }
+        let needsCallout = chosenSize <= 10.5 || chosenHeight > textRect.height + 3.5
+        return FittedOverlayText(attributed: chosenAttr, fontSize: chosenSize, measuredHeight: chosenHeight, needsCallout: needsCallout)
+    }
+
+    private func drawBlockNumberPill(_ index: Int, at origin: CGPoint, active: Bool) {
+        let label = "#\(index)" as NSString
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold),
+            .foregroundColor: NSColor.white
+        ]
+        let textSize = label.size(withAttributes: attrs)
+        let pillRect = CGRect(x: origin.x, y: origin.y, width: ceil(textSize.width) + 10, height: 16)
+        let fill = active ? NSColor.controlAccentColor : NSColor(srgbRed: 0.10, green: 0.11, blue: 0.14, alpha: 0.82)
+        fill.setFill()
+        NSBezierPath(roundedRect: pillRect, xRadius: 5, yRadius: 5).fill()
+        label.draw(at: CGPoint(x: pillRect.midX - textSize.width / 2, y: pillRect.midY - textSize.height / 2), withAttributes: attrs)
+    }
+
+    private func drawTranslationOverlay(_ overlay: TranslationOverlay) {
+        guard selection.width >= 4, selection.height >= 4 else { return }
+        let activeIndex = activeTranslationBlockIndex
+
+        if overlay.translatedBlocks.isEmpty {
+            for block in overlay.ocrBlocks {
+                let rect = selectionSubrect(block.normalizedBox).insetBy(dx: -2, dy: -2).intersection(selection)
+                guard !rect.isNull, rect.width >= 2, rect.height >= 2 else { continue }
+                let path = NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4)
+                NSColor.controlAccentColor.withAlphaComponent(0.08).setFill()
+                path.fill()
+                NSColor.controlAccentColor.withAlphaComponent(0.55).setStroke()
+                path.setLineDash([4, 3], count: 2, phase: 0)
+                path.lineWidth = 1.2
+                path.stroke()
+                drawBlockNumberPill(block.index, at: CGPoint(x: rect.minX, y: max(selection.minY, rect.minY - 16)), active: false)
+            }
+            return
+        }
+
+        if overlay.mode == .inPlaceOverlay && !isPeekingOriginal {
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath(rect: selection).addClip()
+            for block in overlay.translatedBlocks {
+                let rawRect = selectionSubrect(block.normalizedBox)
+                let patchRect = rawRect.insetBy(dx: -3.5, dy: -2.0).intersection(selection)
+                guard !patchRect.isNull, patchRect.width >= 6, patchRect.height >= 6 else { continue }
+                let isActive = activeIndex == block.index
+                let bgColor = NSColor(srgbRed: block.background.red, green: block.background.green, blue: block.background.blue, alpha: 0.96)
+                let fgColor = NSColor(srgbRed: block.foreground.red, green: block.foreground.green, blue: block.foreground.blue, alpha: 1.0)
+                let rx = min(6, max(2.5, patchRect.height * 0.16))
+                let path = NSBezierPath(roundedRect: patchRect, xRadius: rx, yRadius: rx)
+                bgColor.setFill()
+                path.fill()
+
+                if isActive {
+                    NSColor.controlAccentColor.setStroke()
+                    path.lineWidth = 2.0
+                    path.stroke()
+                } else {
+                    fgColor.withAlphaComponent(0.16).setStroke()
+                    path.lineWidth = 0.8
+                    path.stroke()
+                }
+
+                let textRect = patchRect.insetBy(dx: 3.5, dy: 1.5)
+                guard textRect.width >= 4, textRect.height >= 4 else { continue }
+                let fitted = fitOverlayText(block.translatedText, in: textRect, lineCount: block.lineCount, color: fgColor)
+                NSGraphicsContext.saveGraphicsState()
+                NSBezierPath(rect: patchRect.insetBy(dx: 1.5, dy: 1.0)).addClip()
+                var drawBox = textRect
+                if fitted.measuredHeight < textRect.height {
+                    drawBox.origin.y = textRect.minY + (textRect.height - fitted.measuredHeight) * 0.5
+                    drawBox.size.height = fitted.measuredHeight + 2
+                } else {
+                    drawBox.size.height = max(textRect.height, fitted.measuredHeight)
+                }
+                fitted.attributed.draw(with: drawBox, options: [.usesLineFragmentOrigin, .usesFontLeading])
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            NSGraphicsContext.restoreGraphicsState()
+        } else {
+            for block in overlay.translatedBlocks {
+                let rect = selectionSubrect(block.normalizedBox).insetBy(dx: -2.5, dy: -2.0).intersection(selection)
+                guard !rect.isNull, rect.width >= 3, rect.height >= 3 else { continue }
+                let isActive = activeIndex == block.index
+                let path = NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4)
+                if isActive {
+                    NSColor.controlAccentColor.withAlphaComponent(0.15).setFill()
+                    path.fill()
+                    NSColor.controlAccentColor.setStroke()
+                    path.lineWidth = 2.0
+                    path.stroke()
+                } else if !isPeekingOriginal {
+                    NSColor.controlAccentColor.withAlphaComponent(0.42).setStroke()
+                    path.setLineDash([4, 2.5], count: 2, phase: 0)
+                    path.lineWidth = 1.1
+                    path.stroke()
+                }
+                if !isPeekingOriginal || isActive {
+                    let pillY = rect.minY >= selection.minY + 17 ? rect.minY - 16 : rect.minY + 2
+                    drawBlockNumberPill(block.index, at: CGPoint(x: rect.minX, y: pillY), active: isActive)
+                }
+            }
+        }
+    }
+
+    private func drawTranslationCalloutIfNeeded(_ overlay: TranslationOverlay) {
+        guard overlay.mode == .inPlaceOverlay, !isPeekingOriginal,
+              let hoveredIdx = canvasHoveredBlockIndex,
+              let block = overlay.translatedBlocks.first(where: { $0.index == hoveredIdx }) else { return }
+        let patchRect = selectionSubrect(block.normalizedBox).insetBy(dx: -3.5, dy: -2.0).intersection(selection)
+        guard !patchRect.isNull else { return }
+        let textRect = patchRect.insetBy(dx: 3.5, dy: 1.5)
+        let fitted = fitOverlayText(block.translatedText, in: textRect, lineCount: block.lineCount, color: .white)
+        guard fitted.needsCallout else { return }
+
+        let maxBubbleWidth = min(340, max(180, bounds.width - 24))
+        let innerWidth = maxBubbleWidth - 22
+        let srcParagraph = NSMutableParagraphStyle(); srcParagraph.lineBreakMode = .byWordWrapping
+        let trParagraph = NSMutableParagraphStyle(); trParagraph.lineBreakMode = .byWordWrapping; trParagraph.lineSpacing = 2
+        let srcAttr = NSAttributedString(string: "#\(block.index)  " + block.sourceText.split(whereSeparator: \.isNewline).joined(separator: " "), attributes: [
+            .font: NSFont.systemFont(ofSize: 11),
+            .foregroundColor: NSColor(white: 0.75, alpha: 1),
+            .paragraphStyle: srcParagraph
+        ])
+        let trAttr = NSAttributedString(string: block.translatedText, attributes: [
+            .font: NSFont.systemFont(ofSize: 13.5, weight: .medium),
+            .foregroundColor: NSColor.white,
+            .paragraphStyle: trParagraph
+        ])
+        let srcBounds = srcAttr.boundingRect(with: CGSize(width: innerWidth, height: 48), options: [.usesLineFragmentOrigin, .usesFontLeading])
+        let trBounds = trAttr.boundingRect(with: CGSize(width: innerWidth, height: 220), options: [.usesLineFragmentOrigin, .usesFontLeading])
+        let bubbleWidth = min(maxBubbleWidth, max(ceil(srcBounds.width), ceil(trBounds.width)) + 22)
+        let bubbleHeight = ceil(srcBounds.height) + ceil(trBounds.height) + 22
+
+        var x = patchRect.minX
+        x = max(12, min(x, bounds.maxX - bubbleWidth - 12))
+        var y = patchRect.minY - bubbleHeight - 8
+        if y < 12 { y = min(bounds.maxY - bubbleHeight - 12, patchRect.maxY + 8) }
+
+        let bubbleRect = CGRect(x: x, y: y, width: bubbleWidth, height: bubbleHeight)
+        NSColor(srgbRed: 0.09, green: 0.10, blue: 0.13, alpha: 0.96).setFill()
+        let path = NSBezierPath(roundedRect: bubbleRect, xRadius: 10, yRadius: 10)
+        path.fill()
+        NSColor.controlAccentColor.withAlphaComponent(0.6).setStroke()
+        path.lineWidth = 1.2
+        path.stroke()
+
+        srcAttr.draw(with: CGRect(x: bubbleRect.minX + 11, y: bubbleRect.minY + 8, width: bubbleWidth - 22, height: ceil(srcBounds.height) + 2),
+                     options: [.usesLineFragmentOrigin, .usesFontLeading])
+        trAttr.draw(with: CGRect(x: bubbleRect.minX + 11, y: bubbleRect.minY + 12 + ceil(srcBounds.height), width: bubbleWidth - 22, height: ceil(trBounds.height) + 2),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading])
     }
 }

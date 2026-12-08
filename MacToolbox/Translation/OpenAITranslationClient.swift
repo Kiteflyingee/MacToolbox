@@ -4,8 +4,19 @@ public struct TranslationResponse: Equatable, Sendable {
     public enum Completion: Sendable { case complete, truncated, unknown }
     public let text: String
     public let completion: Completion
+    public let blocks: [TranslatedBlock]
 
-    public init(text: String, completion: Completion) { self.text = text; self.completion = completion }
+    public init(text: String, completion: Completion, blocks: [TranslatedBlock] = []) {
+        self.text = text
+        self.completion = completion
+        self.blocks = blocks
+    }
+
+    public func resolving(sourceBlocks: [OCRTextBlock]) -> TranslationResponse {
+        guard !sourceBlocks.isEmpty else { return self }
+        let resolved = StructuredTranslationParser.resolve(blocks: sourceBlocks, responseText: text)
+        return TranslationResponse(text: resolved.plainText, completion: completion, blocks: resolved.blocks)
+    }
 
     public static func decode(_ data: Data, response: HTTPURLResponse, now: Date = Date()) throws -> TranslationResponse {
         guard data.count <= AppLimits.translationResponseBytes else { throw TranslationError.responseTooLarge }
@@ -70,15 +81,16 @@ public actor OpenAITranslationClient {
     }
 
     public func translate(endpoint: ChatEndpoint, model: String, key: SecretKey?, text: String,
-                          target: TargetLanguage) async throws -> TranslationResponse {
+                          blocks: [OCRTextBlock] = [], target: TargetLanguage) async throws -> TranslationResponse {
         try Task.checkCancellation()
-        let request = try ChatRequestBuilder.make(endpoint: endpoint, model: model, key: key, text: text, target: target)
+        let request = try ChatRequestBuilder.make(endpoint: endpoint, model: model, key: key, text: text,
+                                                  blocks: blocks, target: target)
         let session = URLSession(configuration: configuration, delegate: RejectRedirects(), delegateQueue: nil)
         // Invalidate only after all children have finished. Invalidating during
         // bytes(for:) task creation can raise an Objective-C exception.
         defer { session.invalidateAndCancel() }
         do {
-            return try await withThrowingTaskGroup(of: TranslationResponse.self) { group in
+            let decoded = try await withThrowingTaskGroup(of: TranslationResponse.self) { group in
                 group.addTask { try await Self.perform(request, in: session) }
                 let watchdog = self.watchdog
                 group.addTask {
@@ -89,6 +101,7 @@ public actor OpenAITranslationClient {
                 guard let result = try await group.next() else { throw CancellationError() }
                 return result
             }
+            return decoded.resolving(sourceBlocks: blocks)
         } catch is CancellationError { throw CancellationError() }
         catch let error as TranslationError { throw error }
         catch let error as URLError {

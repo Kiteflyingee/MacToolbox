@@ -17,8 +17,12 @@ if [ -e "$installed_app" ]; then
   source_requirement=$(codesign -d -r- "$source_app" 2>&1 | sed -n 's/^designated => //p')
   installed_requirement=$(codesign -d -r- "$installed_app" 2>&1 | sed -n 's/^designated => //p')
   if [ -z "$source_requirement" ] || [ "$source_requirement" != "$installed_requirement" ]; then
-    printf '签名身份发生变化，已停止更新以免造成重复授权。请检查签名证书。\n' >&2
-    exit 1
+    if [ "${MACTOOLBOX_ALLOW_IDENTITY_CHANGE:-0}" = 1 ] && [ -n "$source_requirement" ]; then
+      printf '提示：已确认切换签名身份，旧版将自动备份后再替换。\n' >&2
+    else
+      printf '签名身份发生变化，已停止更新以免造成重复授权。若确认切换为当前本机证书，请使用 MACTOOLBOX_ALLOW_IDENTITY_CHANGE=1 sh tools/install_app.sh\n' >&2
+      exit 1
+    fi
   fi
 fi
 parent=$(dirname "$destination")

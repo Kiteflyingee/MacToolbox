@@ -28,6 +28,10 @@ final class AppCoordinator: NSObject, NSMenuDelegate {
         get { preferences.string(forKey: "translationTarget").flatMap(TargetLanguage.init(rawValue:)) ?? .automatic }
         set { preferences.set(newValue.rawValue, forKey: "translationTarget") }
     }
+    var screenshotTranslationMode: ScreenshotTranslationMode {
+        get { preferences.string(forKey: "screenshotTranslationMode").flatMap(ScreenshotTranslationMode.init(rawValue:)) ?? .inPlaceOverlay }
+        set { preferences.set(newValue.rawValue, forKey: "screenshotTranslationMode") }
+    }
     var screenPermissionRequested: Bool {
         get { preferences.bool(forKey: "screenPermissionRequested") }
         set { preferences.set(newValue, forKey: "screenPermissionRequested") }

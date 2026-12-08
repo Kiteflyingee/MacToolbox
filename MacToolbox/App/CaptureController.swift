@@ -45,6 +45,7 @@ final class CaptureController {
         hasRequestedPermission = coordinator.screenPermissionRequested
     }
 
+    var captureWindow: NSWindow? { panel }
     var permissionGranted: Bool { CGPreflightScreenCaptureAccess() }
     func requestPermission(explicit: Bool = true) {
         guard ScreenCaptureAuthorization.shouldRequest(isGranted: permissionGranted,explicit: explicit,hasRequestedBefore: hasRequestedPermission) else { return }
@@ -121,7 +122,10 @@ final class CaptureController {
             width: screen.frame.width-insets.left-insets.right,
             height: screen.frame.height-insets.bottom-max(insets.top,NSStatusBar.system.thickness))
         view.chromeBounds = ToolbarPlacement.chromeBounds(captureFrame: frame,visibleScreenFrame: screen.visibleFrame.intersection(safeScreen))
-        view.controller = self; panel.contentView = view
+        view.controller = self
+        view.onTranslationHoverChanged = { [weak self] index in self?.coordinator.translation.canvasHoveredBlock(index) }
+        view.onTranslationBlockSelected = { [weak self] index in self?.coordinator.translation.canvasSelectedBlock(index) }
+        panel.contentView = view
         self.panel = panel; canvas = view
         NSApp.activate(); panel.makeKeyAndOrderFront(nil); panel.makeFirstResponder(view)
     }
@@ -143,7 +147,46 @@ final class CaptureController {
         suspendedForSettings = false; panel?.makeKeyAndOrderFront(nil)
     }
 
+    func dismissTranslation() {
+        if canvas?.translationOverlay != nil {
+            canvas?.translationOverlay = nil
+        }
+        if coordinator.translation.isScreenshotTranslationActive {
+            coordinator.translation.close(reason: "return-to-capture")
+        }
+    }
+
+    func updateTranslationOverlay(captureID: UUID, mode: ScreenshotTranslationMode,
+                                  ocrBlocks: [OCRTextBlock], translatedBlocks: [TranslatedBlock], isLoading: Bool) {
+        guard self.captureID == captureID, let canvas else { return }
+        var next = canvas.translationOverlay ?? CaptureCanvas.TranslationOverlay(mode: mode)
+        next.mode = mode
+        next.ocrBlocks = ocrBlocks
+        next.translatedBlocks = translatedBlocks
+        next.isLoading = isLoading
+        if let pinned = next.pinnedIndex, !translatedBlocks.contains(where: { $0.index == pinned }) {
+            next.pinnedIndex = nil
+        }
+        canvas.translationOverlay = next
+        exportFixture()
+    }
+
+    func setTranslationExternalHighlight(captureID: UUID, index: Int?) {
+        guard self.captureID == captureID, let canvas, canvas.translationOverlay != nil else { return }
+        if canvas.translationOverlay?.externalHighlightedIndex != index {
+            canvas.translationOverlay?.externalHighlightedIndex = index
+        }
+    }
+
+    func setTranslationHoldPeekOriginal(captureID: UUID, holding: Bool) {
+        guard self.captureID == captureID, let canvas, canvas.translationOverlay != nil else { return }
+        if canvas.translationOverlay?.holdPeekOriginal != holding {
+            canvas.translationOverlay?.holdPeekOriginal = holding
+        }
+    }
+
     func select(_ rect: CGRect) {
+        dismissTranslation()
         guard let png = frozenPNG, let id = captureID, let canvas else { return }
         canvas.setBusy(true)
         let pixels = canvas.pixelRect(rect).integral.intersection(CGRect(x: 0, y: 0, width: canvas.pixels.width, height: canvas.pixels.height))
@@ -176,8 +219,8 @@ final class CaptureController {
         do { try document.replace(with: document.annotations + [annotation]); self.document = document; canvas?.selectedID = annotation.id; canvas?.installToolbar(); requestPreview() }
         catch { coordinator.status = errorMessage(error) }
     }
-    func undo() { guard canvas?.isBusy != true else { return }; commitText(); if document?.undo() == true { canvas?.selectedID = nil; canvas?.installToolbar(); requestPreview() } }
-    func changeTool(_ tool: CaptureCanvas.Tool) { commitText(); canvas?.tool = tool; panel?.makeFirstResponder(canvas) }
+    func undo() { guard canvas?.isBusy != true else { return }; dismissTranslation(); commitText(); if document?.undo() == true { canvas?.selectedID = nil; canvas?.installToolbar(); requestPreview() } }
+    func changeTool(_ tool: CaptureCanvas.Tool) { dismissTranslation(); commitText(); canvas?.tool = tool; panel?.makeFirstResponder(canvas) }
 
     var annotations: [Annotation] { document?.snapshot(includingDraft: true).annotations ?? [] }
     var diagnostics: [String: Any] {
@@ -195,7 +238,7 @@ final class CaptureController {
     }
     var canUndo: Bool { document?.canUndo == true }
     var canRedo: Bool { document?.canRedo == true }
-    func redo() { commitText(); if document?.redo() == true { canvas?.selectedID = nil; canvas?.installToolbar(); requestPreview() } }
+    func redo() { dismissTranslation(); commitText(); if document?.redo() == true { canvas?.selectedID = nil; canvas?.installToolbar(); requestPreview() } }
     func update(_ value: Annotation) {
         guard var doc = document else { return }
         do {
@@ -351,6 +394,11 @@ final class CaptureController {
     enum Output { case copy, save, translate, color }
     func output(_ purpose: Output) {
         commitText()
+        if purpose == .translate, canvas?.translationOverlay != nil {
+            dismissTranslation()
+            return
+        }
+        if purpose != .translate { dismissTranslation() }
         guard let snapshot = document?.snapshot(), let basePNG, let canvas else { return }
         canvas.setBusy(true)
         work = Task { @MainActor [weak self] in
@@ -368,13 +416,27 @@ final class CaptureController {
                     if save.runModal() == .OK, let url = save.url { try await self.codec.export(png: png, to: url); self.close() }
                     else { canvas.setBusy(false) }
                 case .translate:
-                    let anchor = self.panel?.convertPoint(toScreen: CGPoint(x: canvas.selection.maxX, y: canvas.bounds.height-canvas.selection.maxY)) ?? NSEvent.mouseLocation
-                    self.coordinator.translation.translateScreenshot(png: png, captureID: snapshot.sessionID,
-                        revision: snapshot.revision, anchor: anchor) { [weak self] in
-                            guard let self, self.captureID == snapshot.sessionID else { return }
-                            self.canvas?.setBusy(false)
-                            if !self.suspendedForSettings { self.panel?.makeKeyAndOrderFront(nil) }
+                    canvas.setBusy(false)
+                    let windowSelection = canvas.convert(canvas.selection, to: nil)
+                    let selectionScreenRect = self.panel?.convertToScreen(windowSelection)
+                    let anchor = selectionScreenRect.map { CGPoint(x: $0.maxX, y: $0.maxY) }
+                        ?? self.panel?.convertPoint(toScreen: CGPoint(x: canvas.selection.maxX, y: canvas.bounds.height - canvas.selection.maxY))
+                        ?? NSEvent.mouseLocation
+                    self.coordinator.translation.translateScreenshot(
+                        png: png,
+                        captureID: snapshot.sessionID,
+                        revision: snapshot.revision,
+                        anchor: anchor,
+                        selectionScreenRect: selectionScreenRect
+                    ) { [weak self] in
+                        guard let self, self.captureID == snapshot.sessionID else { return }
+                        self.canvas?.translationOverlay = nil
+                        self.canvas?.setBusy(false)
+                        if !self.suspendedForSettings {
+                            self.panel?.makeKeyAndOrderFront(nil)
+                            self.panel?.makeFirstResponder(self.canvas)
                         }
+                    }
                 case .color:
                     guard let frame = self.panel?.frame else { return }
                     self.coordinator.colorPicker.presentImage(png: png,screenFrame: frame,imageFrame: canvas.selection) { [weak self] in

@@ -55,26 +55,17 @@ do {
     let temporaryPassphrase = UUID().uuidString + UUID().uuidString
     try openssl(["pkcs12", "-export", "-inkey", "private.pem", "-in", "certificate.pem", "-out", "identity.p12",
         "-passout", "stdin"], directory: directory, input: Data((temporaryPassphrase+"\n").utf8))
-    var trustedApplication: SecTrustedApplication?
-    try check(SecTrustedApplicationCreateFromPath("/usr/bin/codesign", &trustedApplication))
-    var access: SecAccess?
-    try check(SecAccessCreate(identityName as CFString, [trustedApplication!] as CFArray, &access))
-    var parameters = SecItemImportExportKeyParameters()
-    parameters.version = UInt32(SEC_KEY_IMPORT_EXPORT_PARAMS_VERSION)
-    let passphrase = temporaryPassphrase as CFString
-    let usage = [kSecAttrCanSign] as CFArray
-    let attributes = [kSecAttrIsPermanent, kSecAttrIsSensitive] as CFArray
-    parameters.passphrase = .passUnretained(passphrase); parameters.accessRef = access.map(Unmanaged.passUnretained)
-    parameters.keyUsage = .passUnretained(usage)
-    parameters.keyAttributes = .passUnretained(attributes)
-    var keychain: SecKeychain?
-    try check(SecKeychainCopyDefault(&keychain))
-    var format = SecExternalFormat.formatPKCS12, itemType = SecExternalItemType.itemTypeAggregate
-    let data = try Data(contentsOf: directory.appendingPathComponent("identity.p12"))
-    try withExtendedLifetime((passphrase, usage, attributes, access)) {
-        try check(SecItemImport(data as CFData, "p12" as CFString, &format, &itemType, [], &parameters, keychain, nil))
+    let importProcess = Process()
+    importProcess.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+    importProcess.arguments = ["import", directory.appendingPathComponent("identity.p12").path,
+        "-f", "pkcs12", "-P", temporaryPassphrase, "-T", "/usr/bin/codesign"]
+    importProcess.standardOutput = FileHandle.nullDevice
+    importProcess.standardError = FileHandle.nullDevice
+    try importProcess.run()
+    importProcess.waitUntilExit()
+    guard importProcess.terminationStatus == 0, let identity = try existingIdentity() else {
+        throw NSError(domain: "LocalSigning", code: Int(importProcess.terminationStatus))
     }
-    guard let identity = try existingIdentity() else { throw NSError(domain: "LocalSigning", code: 1) }
     print(identity)
 } catch {
     FileHandle.standardError.write(Data("Local signing identity unavailable: \(error)\n".utf8)); exit(1)
