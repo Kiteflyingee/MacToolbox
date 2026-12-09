@@ -46,7 +46,8 @@ import Testing
         blocks: blocks,
         target: .simplifiedChinese
     )
-    let body = try #require(JSONSerialization.jsonObject(with: #require(request.httpBody)) as? [String: Any])
+    let bodyData = try #require(request.httpBody)
+    let body = try #require(JSONSerialization.jsonObject(with: bodyData) as? [String: Any])
     let messages = try #require(body["messages"] as? [[String: String]])
     #expect(messages[0]["content"]?.contains("[#1]") == true)
     #expect(messages[1]["content"] == "[#1]\nSettings\n\n[#2]\nEnable automatic updates for all tools.\n\n[#3]\nCancel")

@@ -8,14 +8,14 @@
 
 Finder `⌘X` 剪切 · 截图标注与 OCR · 划词即时翻译 · 剪贴板历史
 
-[![Release v0.2.18](https://img.shields.io/badge/Release-v0.2.18-0284c7?style=flat-square)](https://github.com/Kiteflyingee/MacToolbox/releases/tag/v0.2.18)
+[![Release v0.2.19](https://img.shields.io/badge/Release-v0.2.19-0284c7?style=flat-square)](https://github.com/Kiteflyingee/MacToolbox/releases/tag/v0.2.19)
 [![macOS 14+](https://img.shields.io/badge/macOS-14%2B-1e293b?style=flat-square&logo=apple&logoColor=white)](#3-步快速开始)
-[![Universal](https://img.shields.io/badge/Arch-Apple%20Silicon%20%26%20Intel-0f766e?style=flat-square)](https://github.com/Kiteflyingee/MacToolbox/releases/tag/v0.2.18)
+[![Universal](https://img.shields.io/badge/Arch-Apple%20Silicon%20%26%20Intel-0f766e?style=flat-square)](https://github.com/Kiteflyingee/MacToolbox/releases/tag/v0.2.19)
 [![Apple Notarized](https://img.shields.io/badge/Apple-Notarized-16a34a?style=flat-square)](docs/分发与公证.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-059669?style=flat-square)](LICENSE)
 [![Swift 6](https://img.shields.io/badge/Swift%206-Native-f97316?style=flat-square)](#从源码构建与开发文档)
 
-**[⬇️ 下载通用安装包 DMG (v0.2.18)](https://github.com/Kiteflyingee/MacToolbox/releases/download/v0.2.18/MacToolbox-0.2.18-universal.dmg)** · **[📦 全部发行版](https://github.com/Kiteflyingee/MacToolbox/releases)** · **[🔐 屏幕录制权限指南](docs/屏幕录制权限.md)** · **[🛡️ 分发与公证说明](docs/分发与公证.md)**
+**[⬇️ 下载通用安装包 DMG (v0.2.19)](https://github.com/Kiteflyingee/MacToolbox/releases/download/v0.2.19/MacToolbox-0.2.19-universal.dmg)** · **[📦 全部发行版](https://github.com/Kiteflyingee/MacToolbox/releases)** · **[🔐 屏幕录制权限指南](docs/屏幕录制权限.md)** · **[🛡️ 分发与公证说明](docs/分发与公证.md)**
 
 </div>
 
@@ -57,7 +57,7 @@ Finder `⌘X` 剪切 · 截图标注与 OCR · 划词即时翻译 · 剪贴板�
 
 - **智能窗口识别与框选**：启动截图后自动高亮悬停窗口，支持自由框选、边缘微调及比例约束；可在「偏好设置 → 通用」自定义全局截图快捷键（点击录入、立即保存、支持清除与冲突提示，组合键需包含 `⌘` 或 `⌃`）。
 - **完整原生标注工具栏**：提供指针移动、备注气泡、**步骤编号引线**（`1 / 2 / 3`）、8 种几何形状与多种填充样式、曲线/直线箭头、文字批注、聚光高亮、画笔与荧光笔、**马赛克 / 高斯模糊**（支持框选与画笔涂抹打码）以及 **局部放大镜**（`1.5x–4x`），支持 `⌘Z` / `⇧⌘Z` 撤销与重做。
-- **像素级屏幕取色与一键 OCR 翻译**：支持取色器放大镜按 `C` 键直接复制指针像素色值；点击工具栏「翻译截图」按钮可离线提取选区文字并直接弹出译文浮窗。
+- **像素级屏幕取色与双模式 OCR 截图翻译**：支持取色器放大镜按 `C` 键直接复制指针像素色值；点击工具栏「翻译截图」支持 **「原图贴合」**（按空间排版与背景/文字自适应采样原地覆盖译文）与 **「分块联动」** 双模式对照查看。
 
 ---
 
@@ -79,7 +79,7 @@ Finder `⌘X` 剪切 · 截图标注与 OCR · 划词即时翻译 · 剪贴板�
   <img src="docs/assets/demo-clipboard-color.svg" width="840" alt="MacToolbox 菜单栏最近 20 条剪贴板历史与屏幕放大镜取色演示" />
 </p>
 
-- **最近 20 条一键回放**：菜单栏实时维护最近 **20** 条记录（文本摘要、图片缩略图与文件/文件夹条目），点击任意记录即可重新写入系统剪贴板供 `⌘V` 粘贴。
+- **最近 20 条一键回放**：菜单栏实时维护最近 **20** 条文本与图片记录（自动跳过文件/文件夹复制条目，相同内容自动去重保留最新顺序），点击任意记录即可重新写入系统剪贴板供 `⌘V` 粘贴。
 - **模块独立可控**：`Finder 剪切`、`划词翻译` 与 `剪贴板历史` 均可在菜单栏一键开启或暂停，按需使用不占冗余资源。
 
 ---
@@ -87,7 +87,7 @@ Finder `⌘X` 剪切 · 截图标注与 OCR · 划词即时翻译 · 剪贴板�
 ## 3 步快速开始
 
 1. **下载并安装**  
-   从 [v0.2.18 Release](https://github.com/Kiteflyingee/MacToolbox/releases/tag/v0.2.18) 下载 `MacToolbox-0.2.18-universal.dmg`（支持 **macOS 14 及以上**，兼容 Intel 与 Apple 芯片），双击打开后将 **`MacToolbox.app` 拖入 `Applications`**。  
+   从 [v0.2.19 Release](https://github.com/Kiteflyingee/MacToolbox/releases/tag/v0.2.19) 下载 `MacToolbox-0.2.19-universal.dmg`（支持 **macOS 14 及以上**，兼容 Intel 与 Apple 芯片），双击打开后将 **`MacToolbox.app` 拖入 `Applications`**。  
    > 官方 Release 安装包已完成 Developer ID 签名与 Apple 公证票据装订（`Notarized Developer ID`），首次打开按系统常规确认点击「打开」即可。若正在运行旧版，请先从菜单栏退出后再替换。
 
 2. **按分步引导授权权限**  
@@ -103,7 +103,7 @@ Finder `⌘X` 剪切 · 截图标注与 OCR · 划词即时翻译 · 剪贴板�
 
 - **校验安装包完整性**（下载同目录下提供 `.sha256` 文件）：
   ```sh
-  shasum -a 256 -c MacToolbox-0.2.18-universal.dmg.sha256
+  shasum -a 256 -c MacToolbox-0.2.19-universal.dmg.sha256
   ```
 - **架构与签名说明**：通用 DMG 包含 `arm64` 与 `x86_64` 双架构二进制；官方 Release 安装包采用 `Developer ID Application` 签名并通过 Apple 公证与票据装订（`Notarized Developer ID`），直接通过 macOS Gatekeeper 校验。从源码本地自建时亦可使用 `MACTOOLBOX_ADHOC_SIGN=1`（详见 [分发与公证说明](docs/分发与公证.md)）。
 - **隐私边界**：划词、复制或截图 OCR 触发翻译的文本仅发送至你在设置中自行指定的翻译服务端，请留意所选服务商的隐私政策；API Key 仅保存于系统钥匙串，剪贴板历史仅存储在本地。
@@ -129,6 +129,10 @@ MACTOOLBOX_ADHOC_SIGN=1 sh tools/build_app.sh
 <details>
 <summary>📝 版本更新记录</summary>
 
+- **v0.2.19（2026-12-09）**
+  - 新增双模式截图翻译：支持 OCR 空间分块排版与背景/文字自适应采样，提供「原图贴合」与「分块联动」双模式切换。
+  - 优化剪贴板历史：自动跳过文件/文件夹复制条目，重复内容去重并保留最新记录。
+  - 优化本地构建签名脚本兼容性；官方通用 DMG 已完成 Developer ID 签名与 Apple 公证票据装订。
 - **v0.2.18（2026-11-15）**
   - 修复已知问题；官方通用 DMG 已完成 Developer ID 签名与 Apple 公证票据装订。
 
